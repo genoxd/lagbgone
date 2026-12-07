@@ -1,0 +1,433 @@
+; SPDX-License-Identifier: MIT
+; Copyright (c) 2026 Genoxd
+; lagbgone: the haze pass's fold shader (P2 in src/haze.cpp), assembled into src/haze_ps.h by
+;     python3 tools/psasm.py src/haze.psa src/haze_ps.h kHazePs
+;
+; It is drawn over all of the 256 x 256 target R: one calculation per texel. A texel is a point of the FAN, in the game's
+; own fan coordinates (the last draw gives each fan vertex those coordinates), and the calculation gives the end color of
+; the frame pixel the fan draws there after all of the haze's steps, from the start picture only.
+;
+; Inputs
+;   v0.xy  the texel's own position (0 to 255 at a texel's center)
+;   s0     the capture (src/haze_capture.psa), 512 x 256 with its own smaller copies: the left half holds the start
+;          color and, in alpha, the share of the texel the fan paints; the right half holds the start color times that share
+;   s1     the frame itself, sampled as the client's capture samples it: the texel's own pixel may lie outside the capture
+;   c20..  the run's constants (src/haze_equation.cpp says what each is)
+;
+; Words: a HOP is what one of the game's steps moves a color by. Spot m is m hops up the texel's line:
+;          position(m) = still + grow^m x (texel - still)        (still: the point a hop leaves in place)
+; The FADE is the fan's strength at a fan position P: 1 at its center c, 0 on its rim. The fan is a diamond, upright or
+; turned; with a and b the rows that give a point's place along its two diagonals (c31),
+;          fade = 1 - |a . (P - c)| - |b . (P - c)|        (upright: a = (1 / hx, 0), b = (0, 1 / hy))
+; The texel's own pixel sits in the capture at  still + (texel - still) / grow  (spot 0); its fan position is the texel.
+;
+; Part 1, an equation: how many hops up its line the texel's color comes from (K). On a stretch of the line that stays on
+; one side of the fan's two diagonals the fade is A + B x grow^u, and the steps' total opacity is spent at 1 / fade per
+; hop, so with `left` of it still to spend at hop u1 the line is followed to
+;          u1 + log2( E A / (fade(u1) - E B grow^u1) ) / log2(grow),      E = 2^(left x A x log2(grow))
+; or to where the fade reaches 0, whichever comes first. A line has at most three such stretches.
+; The flat top. A step replaces min(1, opacity x fade) of a pixel, so a strong step (opacity above 1) replaces all of it
+; wherever the fade is above 1 / opacity, and a color then moves one hop a step there: the hops cost the opacity as if the
+; fade were capped at c30.z (the steps' capped total over their total; over 1 when no step is that strong). Where a
+; stretch crosses the cap it is cut in two pieces, and a capped piece is A = cap, B = 0 in the same formulas: at most five
+; pieces to a line.
+; The last spot inside the fan. That time grows without limit toward the rim, so K always stops short of it. But the
+; last whole hop J whose spot is still inside the fan is one pixel with a fade above 0: with `left` of the opacity unspent
+; when the color reaches it (the time from J to K), the share 1 - 2^(-left x fade(J) x log2 e) of it takes the color of
+; the next spot, outside the fan. When hop J + 1 is outside the fan, K = J + that share.
+;
+; The far end. Color arrives from whole hops only. Of the texel's color the share `moved` moved at all, and what moved
+; came K / moved hops on average, never under one hop and never over the run's steps: that is the K used from here on.
+; The end's color is the start color at the two whole hops around K, mixed by the fraction between them. Where the
+; opacity runs out the arrival varies among the steps: the opacity the hops take varies by I2 - S1^2 / N (I2 = the
+; integral of 1 / fade^2 over the hops, summed over the stretches as
+;          ((u - log2(fade) / log2(grow)) + A / (fade x ln(grow))) / A^2   from the stretch's first hop to its last),
+; which at the end is hops at the rate of the fade there, and never more than N tries can vary given one success
+; (nothing for one step). A line the hop limit cuts has a fixed end.
+; The end's width. Every hop reads between texels, which widens a color by one hop's spread squared (c30.w / 4, worked
+; out in src/haze_equation.cpp). The pass's own two reads are the first hop's, so after K hops the end is wider by
+; V = (K - 1) x that. The smaller copy of level L, read between its texels, has width squared 4^L / 4 - 1 / 12 against
+; 1 / 6 for a plain read, so the end is read at
+;          level = 0.5 x log2(1 + 4 V)
+; and at least as wide as the arrival's spread along the line (half of it, set by eye).
+;
+; Part 2: the start pixels from spot K down to the texel, one per hop, each read through a patch that widens with its
+; distance (a smaller copy of the capture), are combined into the texel's color:
+;          pulled = running color x tint
+;          target = the painted part's start color, moved just far enough to lie within `band` of pulled
+;          running color = painted share x moved x target + the unpainted part's start color + the painted part that did not move
+; `band` is the game's 8-bit rounding: a step that replaces the share a of a pixel changes it only by half a level or
+; more, so the pixel stops between 0.5 (1 - a) / a and 0.5 / a short of what it is pulled toward, on its own side. The
+; last half level of that is plain rounding, which has no side:  band = 0.5 (1 - a) / a,  a = min(1, the largest step
+; opacity x fade). A step that replaces all of a pixel leaves nothing of the pixel's own color.
+; The texel's result is its last target, with alpha = how much of the pixel that target replaces.
+; What these constants repeat of the engine's (tools/psasm.py makes each line a static_assert in src/haze_ps_agrees.h):
+; agrees: c1.y 1.0f / kHazeCaptureWidth
+; agrees: c1.z 1.0f / kHazeTargetHeight
+; agrees: c3.y kHazeCaptureWidth / 2 - 1
+; agrees: c3.y kHazeTargetHeight - 1
+; agrees: c3.y kColourChannelMax
+; agrees: i0.x c2.w + 2
+ps_3_0
+def c0, 0, 1, 0.5, 127.5
+def c1, 0.0078125, 0.001953125, 0.00390625, 0.0001
+def c2, 1000000000, 500000000, 50, 70
+def c3, 0.02, 255, 400, -1
+def c4, 1.442695, 0.0019608, 0.05, 0
+defi i0, 72, 0, 0, 0
+defi i1, 5, 0, 0, 0
+dcl_texcoord0 v0.xy
+dcl_2d s0
+dcl_2d s1
+
+mov r11, c0.x                         ; the result: nothing drawn (alpha 0) unless the fan has strength here
+sub r3.xy, v0, c24                    ; dP = texel - still: the texel's fan position, from still
+mul r0.xy, r3, c30.y                  ; d = dP / grow: the texel's own pixel in the capture (spot 0), from still
+mul r4.xy, r3, c31
+add r1.z, r4.x, r4.y                  ; a . dP: the texel along the fan's first diagonal, from still
+mul r4.xy, r3, c31.zwzw
+add r1.w, r4.x, r4.y                  ; b . dP: along the second
+sub r4.xy, r1.zwzw, c32               ; the same from the fan's center (c32: the center along each diagonal, from still)
+abs r4.xy, r4
+add r1.x, r4.x, r4.y
+sub r1.x, c0.y, r1.x                  ; the fade there
+if_gt r1.x, c0.x
+
+  ; ---- part 1: K ----
+  ; hops until the line crosses each of the fan's diagonals: log2((center along it) / (texel along it)) / log2(grow), when
+  ; that is ahead
+  rcp r5.x, r1.z
+  rcp r5.y, r1.w
+  mul r4.xy, c32, r5
+  log r5.x, r4.x
+  log r5.y, r4.y
+  mul r5.xy, r5, c29.x
+  cmp r6.xy, -r4, c2.x, r5            ; a ratio of 0 or less: never
+  sub r7.xy, r6, c1.w
+  cmp r6.xy, r7, r6, c2.x             ; behind the texel: never
+  min r8.x, r6.x, r6.y                ; the stretches end at these two hops, then never
+  max r8.y, r6.x, r6.y
+  mov r8.z, c2.x
+  mov r9, c0.x                        ; r9.x = u1, the stretch's first hop; r9.w = 1 once the line has ended
+  mov r19, c0.x                       ; r19.z = I2 so far; r19.w = the fade at the line's end
+  mov r5, c0.x                        ; r5.zw = A and B of the stretch the line ends on
+  mov r9.y, c28.x                     ; r9.y = the opacity left to spend
+  rep i1
+    mov r10.x, r8.x                   ; the next center-line hop: the piece's last hop unless the cap is crossed first
+    sub r10.w, r10.x, c2.y            ; (0 or more when it is "never")
+    min r10.z, r10.x, c3.z            ; (held finite)
+    ; a hop inside the stretch tells which side of each center line the stretch is on
+    add r12.x, r9.x, r10.z
+    mul r12.x, r12.x, c0.z
+    add r12.y, r9.x, c0.y
+    cmp r12.x, r10.w, r12.y, r12.x
+    mul r12.x, r12.x, c24.z
+    exp r12.x, r12.x
+    mad r12.xy, r1.zwzw, r12.x, -c32  ; the line at that hop along each diagonal, from the center
+    cmp r12.xy, r12, c0.y, c3.w       ; +1 or -1 per diagonal
+    ; the fade on the stretch: A + B x grow^u
+    mul r13.xy, c32, r12
+    add r13.x, r13.x, r13.y
+    add r13.x, c0.y, r13.x            ; A
+    abs r13.z, r13.x
+    sub r13.z, r13.z, c1.w
+    cmp r13.x, r13.z, r13.x, c1.w     ; (kept away from 0)
+    mul r13.zw, r1, r12.xyxy
+    add r13.y, r13.z, r13.w
+    mov r13.y, -r13.y                 ; B
+    mul r14.x, r9.x, c24.z
+    exp r14.x, r14.x                  ; grow^u1
+    mad r14.y, r13.y, r14.x, r13.x    ; the fade at u1
+    ; the flat top: the fade just past u1 tells whether this piece is capped; it ends where the fade crosses the cap,
+    ; when that comes before the center-line hop
+    add r7.x, r9.x, c4.z
+    mul r7.x, r7.x, c24.z
+    exp r7.x, r7.x
+    mad r7.x, r13.y, r7.x, r13.x      ; the fade just past u1
+    sub r7.y, r7.x, c30.z
+    cmp r7.y, r7.y, c0.y, c0.x        ; 1: capped
+    sub r7.z, c30.z, r13.x
+    rcp r7.w, r13.y
+    mul r7.w, r7.z, r7.w              ; (cap - A) / B = grow^u where the fade crosses the cap
+    log r7.z, r7.w
+    mul r7.z, r7.z, c29.x
+    cmp r7.z, -r7.w, c2.x, r7.z       ; (no crossing: never)
+    add r12.z, r9.x, c4.z
+    sub r12.z, r7.z, r12.z
+    cmp r7.z, r12.z, r7.z, c2.x       ; (not ahead of u1: never)
+    sub r12.w, r7.z, r10.x
+    cmp r8.xy, r12.w, r8.yzzw, r8     ; the piece reaches the center-line hop: the next one is up
+    min r10.x, r10.x, r7.z            ; u2, the piece's last hop
+    sub r10.w, r10.x, c2.y            ; (0 or more when u2 is "never")
+    min r10.z, r10.x, c3.z            ; u2, held finite
+    lrp r13.x, r7.y, c30.z, r13.x     ; a capped piece: A = the cap,
+    lrp r13.y, r7.y, c0.x, r13.y      ;   B = 0
+    mad r14.y, r13.y, r14.x, r13.x    ; the fade at u1 on the piece
+    ; where the opacity runs out on this stretch
+    mul r14.z, r9.y, r13.x
+    mul r14.z, r14.z, c24.z
+    min r14.z, r14.z, c2.z
+    exp r14.z, r14.z                  ; E
+    mul r14.w, r14.z, r13.y
+    mul r14.w, r14.w, r14.x
+    sub r14.w, r14.y, r14.w
+    rcp r15.x, r14.w
+    mul r15.x, r15.x, r14.z
+    mul r15.x, r15.x, r13.x           ; E A / (fade(u1) - E B grow^u1)
+    log r15.y, r15.x
+    mad r15.y, r15.y, c29.x, r9.x
+    sub r15.z, r15.x, c0.y
+    cmp r15.y, r15.z, r15.y, c2.x     ; below 1: not on this stretch
+    ; where the fade reaches 0 on this stretch: grow^u = -A / B, when B < 0 < A
+    rcp r15.z, r13.y
+    mul r15.z, r15.z, -r13.x
+    log r15.z, r15.z
+    mul r15.z, r15.z, c29.x
+    cmp r15.z, r13.y, c2.x, r15.z
+    cmp r15.z, -r13.x, c2.x, r15.z
+    min r15.y, r15.y, r15.z
+    min r15.y, r15.y, c2.x            ; the line's end if it lies on this stretch
+    ; it does when it comes before u2, the fade at u1 is above 0 and the line has not ended yet
+    sub r16.x, r10.x, r15.y
+    cmp r16.x, r16.x, c0.y, c0.x
+    cmp r16.y, -r14.y, c0.x, c0.y     ; 1 when the fade at u1 is above 0
+    mul r16.x, r16.x, r16.y
+    sub r16.z, c0.y, r9.w
+    mul r16.x, r16.x, r16.z           ; 1: the line ends here
+    lrp r9.z, r16.x, r15.y, r9.z      ; K
+    lrp r5.zw, r16.x, r13.xyxy, r5    ; and the stretch it lies on
+    ; otherwise the stretch's time is spent and the next stretch begins at u2
+    mul r17.x, r10.z, c24.z
+    exp r17.x, r17.x
+    mad r17.x, r13.y, r17.x, r13.x    ; the fade at u2
+    rcp r17.y, r14.y
+    mul r17.y, r17.y, r17.x
+    log r17.y, r17.y
+    sub r17.z, r10.z, r9.x
+    mad r17.z, r17.y, -c29.x, r17.z
+    rcp r17.w, r13.x
+    mul r17.z, r17.z, r17.w           ; ((u2 - u1) - log2(fade(u2) / fade(u1)) / log2(grow)) / A
+    cmp r18.x, r10.w, c0.x, c0.y      ; 1 when u2 is a real hop
+    cmp r18.y, -r17.x, c0.x, c0.y     ; 1 when the fade at u2 is above 0
+    mul r18.x, r18.x, r18.y
+    mul r18.x, r18.x, r16.y
+    mul r18.x, r18.x, r16.z
+    sub r18.y, c0.y, r16.x
+    mul r18.x, r18.x, r18.y           ; 1: the stretch is passed in full
+    mul r17.z, r17.z, r18.x
+    sub r9.y, r9.y, r17.z
+    ; the stretch's share of I2, over the hops the line makes on it: to its end here, or to u2
+    lrp r30.x, r16.x, r15.y, r10.z
+    mul r30.y, r30.x, c24.z
+    exp r30.y, r30.y
+    mad r30.y, r13.y, r30.y, r13.x
+    max r30.y, r30.y, c1.w            ; the fade there
+    max r30.z, r14.y, c1.w            ; the fade at u1
+    log r31.x, r30.y
+    mad r31.x, r31.x, -c29.x, r30.x
+    rcp r31.y, r30.y
+    mul r31.y, r31.y, r13.x
+    mad r31.x, r31.y, c29.z, r31.x
+    log r31.z, r30.z
+    mad r31.z, r31.z, -c29.x, r9.x
+    rcp r31.w, r30.z
+    mul r31.w, r31.w, r13.x
+    mad r31.z, r31.w, c29.z, r31.z
+    sub r31.x, r31.x, r31.z
+    mul r31.y, r13.x, r13.x
+    rcp r31.y, r31.y
+    mul r31.x, r31.x, r31.y
+    add r31.w, r16.x, r18.x           ; 1 when the line makes hops on this stretch
+    mad r19.z, r31.x, r31.w, r19.z
+    lrp r19.w, r16.x, r30.y, r19.w
+    max r9.w, r9.w, r16.x             ; the line has ended, or
+    sub r18.z, c0.y, r16.y
+    max r9.w, r9.w, r18.z             ; it cannot go on from a fade of 0
+    cmp r9.x, r10.w, r9.x, r10.z      ; u1 = u2
+  endrep
+  max r9.z, r9.z, c0.x
+  ; the last spot inside the fan: J = whole hops of K; its fade and the next spot's on the same stretch
+  frc r4.x, r9.z
+  sub r4.x, r9.z, r4.x                ; J
+  mul r4.y, r4.x, c24.z
+  exp r4.y, r4.y                      ; grow^J
+  mul r4.y, r4.y, r5.w                ; B x grow^J
+  add r4.z, r4.y, r5.z                ; the fade at J
+  mad r4.w, r4.y, c24.w, r5.z         ; the fade at J + 1
+  max r6.x, r4.z, c1.w
+  max r6.y, r19.w, c1.w
+  rcp r6.z, r6.x
+  mul r6.y, r6.y, r6.z
+  log r6.y, r6.y                      ; log2(fade(K) / fade(J))
+  sub r6.w, r9.z, r4.x
+  mad r6.y, r6.y, -c29.x, r6.w
+  abs r7.y, r5.z
+  sub r7.y, r7.y, c1.w
+  cmp r7.x, r7.y, r5.z, c1.w          ; A (kept away from 0)
+  rcp r7.x, r7.x
+  mul r6.y, r6.y, r7.x                ; ((K - J) - log2(fade(K) / fade(J)) / log2(grow)) / A
+  max r6.y, r6.y, c0.x                ; left: the opacity unspent at J
+  mul r6.y, r6.y, r6.x
+  mul r6.y, r6.y, -c4.x
+  exp r6.y, r6.y
+  sub r6.y, c0.y, r6.y                ; the share of spot J that takes the next spot's color
+  add r6.y, r6.y, r4.x                ; J + that share
+  cmp r6.z, -r4.z, c0.x, c0.y         ; 1 when spot J is inside the fan
+  cmp r6.w, -r4.w, c0.y, c0.x         ; 1 when spot J + 1 is not
+  mul r6.z, r6.z, r6.w
+  lrp r9.z, r6.z, r6.y, r9.z
+  ; ---- the far end ----
+  mad r2.x, r1.x, c27.w, c27.z
+  mad r2.x, r2.x, r1.x, c27.y
+  mad r2.x, r2.x, r1.x, c27.x
+  mul r2.x, r2.x, -r1.x
+  exp r2.x, r2.x
+  sub r2.x, c0.y, r2.x
+  mad r2.y, r1.x, c4.y, -c28.y        ; (0 or more: the strongest step replaces all of a pixel of this fade,
+  cmp r2.x, r2.y, c0.y, r2.x          ;  so nothing of it stays unmoved)
+  max r2.x, r2.x, c1.w                ; moved, at the texel
+  rcp r2.y, r2.x
+  mul r2.z, r9.z, r2.y
+  max r2.z, r2.z, c0.y
+  min r2.z, r2.z, c29.y               ; K / moved, from one hop to the run's steps
+  sub r2.w, r19.z, c29.w
+  max r2.w, r2.w, c0.x                ; how much the opacity the hops take varies
+  add r3.z, r2.w, c1.w
+  rsq r3.z, r3.z
+  mul r2.w, r2.w, r3.z                ; its root
+  max r3.w, r19.w, c0.x
+  mul r2.w, r2.w, r3.w                ; in hops, at the end's fade
+  mul r3.z, r2.z, c30.x
+  sub r3.z, c0.y, r3.z
+  mul r3.z, r3.z, r2.z
+  max r3.z, r3.z, c0.x                ; what N tries can vary: K (1 - K / N)
+  add r3.w, r3.z, c1.w
+  rsq r3.w, r3.w
+  mul r3.z, r3.z, r3.w
+  min r2.w, r2.w, r3.z
+  sub r3.w, c2.w, r2.z
+  cmp r2.w, r3.w, r2.w, c0.x          ; none where the hop limit cuts the line
+  max r2.w, r2.w, c1.w
+  log r19.z, r2.w                     ; log2 of the end's spread in hops
+  min r9.z, r2.z, c2.w                ; K, at most 70 hops
+  frc r19.y, r9.z                     ; its fraction of a hop
+  sub r19.x, r9.z, r19.y              ; and its whole hops
+  sub r12.x, r9.z, c0.y
+  mad r12.x, r12.x, c30.w, c0.y
+  log r12.x, r12.x
+  mul r12.x, r12.x, c0.z              ; the level of a color K hops have widened
+  add r19.z, r19.z, c28.w             ; the level of the arrival's spread
+  max r19.z, r19.z, r12.x             ; the level the line's end is read at
+
+  ; ---- part 2: from the line's end down to the texel ----
+  add r20.x, r19.x, c0.y              ; m: the first pass reads the line's end (spots whole + 1 and whole), the rest spots whole .. 0
+  mov r20.y, c0.y                     ; 1 during that first pass
+  mov r21, c0.x                       ; the running color
+  rep i0
+    ; the spot: its hop count, its capture position and the fade of the pixel it holds
+    mov r22.x, r20.x                  ; hops
+    mul r22.y, r22.x, c24.z
+    exp r22.y, r22.y                  ; grow^hops
+    mad r23.xy, r0, r22.y, c24        ; position = still + grow^hops x d
+    mov r4.xy, r23                    ; (as it is, before it is kept inside the capture)
+    mad r24.xy, r1.zwzw, r22.y, -c32  ; the pixel there (fan position still + grow^hops x dP) along each diagonal, from the center
+    abs r24.xy, r24
+    add r24.x, r24.x, r24.y
+    sub r24.x, c0.y, r24.x
+    max r24.x, r24.x, c0.x            ; its fade
+    ; the patch: the smaller copy whose texels are as wide as a color spreads in m hops (0.5 x log2(m) + a constant)
+    max r22.w, r20.x, c0.y
+    log r22.w, r22.w
+    mad r22.w, r22.w, c0.z, c28.z
+    cmp r22.w, -r20.y, r22.w, r19.z   ; (the line's end at its own level)
+    max r25.w, r22.w, c0.x
+    max r23.xy, r23, c0.x
+    min r23.xy, r23, c3.y             ; (kept inside its half of the capture)
+    add r23.xy, r23, c0.z
+    mul r25.x, r23.x, c1.y            ; / 512
+    mul r25.y, r23.y, c1.z            ; / 256
+    mov r25.z, c0.x
+    texldl r26, r25, s0               ; start color, painted share
+    add r25.x, r25.x, c0.z
+    texldl r27, r25, s0               ; start color x painted share
+    if_lt r20.x, c0.z
+      ; spot 0, the texel's own pixel: its start color from the frame itself (it may lie outside the capture), and
+      ; painted in full: whether the fan shows there is the last draw's depth test
+      mad r5.xy, r4, c20, c20.zwzw
+      add r5.xy, r5, c0.z
+      mul r5.xy, r5, c21
+      mov r5.zw, c0.x
+      texldl r26, r5, s1
+      mov r26.w, c0.y
+      mov r27, r26
+    endif
+    if_gt r20.y, c0.x
+      ; the line's end: the start color at whole + 1 (just read) and at whole, mixed by the fraction, is what travels
+      mul r28.x, r19.x, c24.z
+      exp r28.x, r28.x
+      mad r28.xy, r0, r28.x, c24
+      max r28.xy, r28, c0.x
+      min r28.xy, r28, c3.y
+      add r28.xy, r28, c0.z
+      mul r29.x, r28.x, c1.y
+      mul r29.y, r28.y, c1.z
+      mov r29.z, c0.x
+      mov r29.w, r25.w
+      texldl r28, r29, s0
+      lrp r21.xyz, r19.y, r26, r28
+    else
+      sub r28.xyz, r26, r27           ; the unpainted part's start color (weighted by its share)
+      max r28.w, r26.w, c3.x
+      rcp r28.w, r28.w
+      mul r29.xyz, r27, r28.w         ; the painted part's start color
+      sub r29.w, r26.w, c3.x
+      cmp r29.xyz, r29.w, r29, r26    ; (hardly painted at all: the whole patch's)
+      ; moved: the share of a pixel of this fade that the steps moved at all, 1 - 2^-(a polynomial of the fade)
+      mad r30.x, r24.x, c27.w, c27.z
+      mad r30.x, r30.x, r24.x, c27.y
+      mad r30.x, r30.x, r24.x, c27.x
+      mul r30.x, r30.x, -r24.x
+      exp r30.x, r30.x
+      sub r30.x, c0.y, r30.x
+      mad r30.y, r24.x, c4.y, -c28.y  ; (all of it where the strongest step replaces all of a pixel)
+      cmp r30.x, r30.y, c0.y, r30.x
+      ; this hop's length: the fraction for the first spot, 1 for the others
+      sub r30.y, r20.x, r19.x
+      cmp r30.y, r30.y, r19.y, c0.y
+      mad r31.xyz, c26, r24.x, c25    ; one hop's tint at this fade
+      sub r31.xyz, r31, c0.y
+      mad r31.xyz, r31, r30.y, c0.y   ; over this hop's length
+      mul r31.xyz, r31, r21
+      min r31.xyz, r31, c0.y          ; pulled
+      max r30.z, r24.x, c1.w
+      rcp r30.z, r30.z
+      mul r30.z, r30.z, c28.y         ; half a level over what the largest step replaces of the pixel,
+      sub r30.z, r30.z, c4.y          ; less the last half level
+      max r30.z, r30.z, c0.x          ; (a step that replaces all of a pixel leaves nothing of its own color)
+      mul r30.z, r30.z, r30.y         ; band
+      sub r2.xyz, r31, r30.z
+      max r2.xyz, r2, r29
+      add r31.xyz, r31, r30.z
+      min r2.xyz, r2, r31             ; target
+      mul r30.w, r26.w, r30.x         ; painted share x moved
+      ; the texel's result so far (the last spot's stays): the target, and how much of the pixel it replaces
+      sub r29.xyz, r2, r29
+      abs r29.xyz, r29
+      max r29.x, r29.x, r29.y
+      max r29.x, r29.x, r29.z
+      mul r29.x, r29.x, c3.y
+      min r29.x, r29.x, c0.y
+      mov r11.xyz, r2
+      mul r11.w, r30.w, r29.x
+      ; the running color
+      sub r30.x, c0.y, r30.x
+      mul r27.xyz, r27, r30.x         ; the painted part that did not move
+      mad r21.xyz, r2, r30.w, r27
+      add r21.xyz, r21, r28
+    endif
+    mov r20.y, c0.x
+    sub r20.x, r20.x, c0.y
+    break_lt r20.x, c0.x
+  endrep
+endif
+mov oC0, r11

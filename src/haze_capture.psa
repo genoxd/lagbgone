@@ -1,0 +1,69 @@
+; SPDX-License-Identifier: MIT
+; Copyright (c) 2026 Genoxd
+; lagbgone: the haze pass's capture shader (P1 in src/haze.cpp), assembled into src/haze_capture_ps.h by
+;     python3 tools/psasm.py src/haze_capture.psa src/haze_capture_ps.h kHazeCapturePs
+;
+; It is drawn over all of the 512 x 256 capture target, once per haze run, from the frame as it stands before the haze.
+; Each half is the game's own 256 x 256 copy of the frame under the element, carried out to the box's corners:
+;   left half    rgb = the start color,                        alpha = the share of the texel the fan paints
+;   right half   rgb = the start color x that share,           alpha = the same share
+; "The fan paints" a spot when the spot lies inside the fan and the card's depth test would let the fan through there.
+;
+; Inputs
+;   v0.xy  the texel's own position (x 0 to 511, y 0 to 255 at a texel's center)
+;   s0     the frame, sampled as the client's capture samples it;  s1  the frame's depth (in red; point)
+;   c20..  the run's constants (src/haze_equation.cpp)
+; What these constants repeat of the engine's (tools/psasm.py makes each line a static_assert in
+; src/haze_capture_ps_agrees.h):
+; agrees: c1.y kHazeCaptureWidth / 2
+ps_3_0
+def c0, 0, 1, 0.5, 127.5
+def c1, 0.0078125, 256, 0.25, 0
+def c2, -1, 1, 0, 0
+defi i0, 4, 0, 0, 0
+dcl_texcoord0 v0.xy
+dcl_2d s0
+dcl_2d s1
+sge r0.x, v0.x, c1.y              ; 1 in the right half
+mad r1.x, r0.x, -c1.y, v0.x       ; the texel's x within its half
+mov r1.y, v0.y
+mad r2.xy, r1, c20, c20.zwzw      ; the frame pixel under the texel
+add r3.xy, r2, c0.z
+mul r3.xy, r3, c21                ; as frame coordinates
+mov r3.zw, c0.x
+texldl r4, r3, s0                 ; the start color
+; the painted share: four spots a quarter of a texel off the center, each tested as the card tests the fan
+mov r5.xy, c1.z                   ; the offset, turned a quarter turn after each spot
+mov r6.x, c0.x
+rep i0
+  mad r7.xy, r5, c20, r2          ; the spot's frame pixel
+  add r8.xy, r7, c0.z
+  mul r8.xy, r8, c21
+  mov r8.zw, c0.x
+  texldl r9, r8, s1               ; the scene's depth there
+  mul r10.xy, r7, c23
+  add r10.x, r10.x, r10.y
+  add r10.x, r10.x, c23.z         ; the fan's depth there
+  sub r10.x, r9.x, r10.x
+  add r10.x, r10.x, c23.w
+  cmp r10.x, r10.x, c0.y, c0.x    ; 1 when the fan is not behind the scene
+  mad r11.xy, r7, c22, c22.zwzw   ; the spot as a fan position
+  sub r11.xy, r11, c24            ; from still
+  mul r12.xy, r11, c31
+  add r12.z, r12.x, r12.y         ; along the fan's first diagonal (c31: the two diagonal rows)
+  mul r12.xy, r11, c31.zwzw
+  add r12.w, r12.x, r12.y         ; along the second
+  sub r12.xy, r12.zwzw, c32       ; from the fan's center
+  abs r12.xy, r12
+  add r11.x, r12.x, r12.y
+  sub r11.x, c0.y, r11.x          ; the fan's fade there
+  cmp r11.x, -r11.x, c0.x, c0.y   ; 1 inside the fan
+  mul r10.x, r10.x, r11.x
+  mad r6.x, r10.x, c1.z, r6.x
+  mul r12.xy, r5.yxzw, c2
+  mov r5.xy, r12
+endrep
+mul r12.xyz, r4, r6.x
+lrp r4.xyz, r0.x, r12, r4         ; the right half holds the painted part's color
+mov r4.w, r6.x
+mov oC0, r4

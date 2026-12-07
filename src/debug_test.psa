@@ -1,0 +1,37 @@
+; SPDX-License-Identifier: MIT
+; Copyright (c) 2026 Genoxd
+; lagbgone debug build only: the shader of `//lagbgone debug shader` (src/debug.inl). It checks what the haze pass needs
+; from the layer under the game: a ps_3_0 shader taken through the ordinary CreatePixelShader call, a loop with a break,
+; a read at a named mip level, 2^x and log2, and a constant register above 7.
+; With the source texture at 0x40 and c10 = (0, 1.2, 0.5, 1), c11 = (8, 0, 0, 0) the pixel written is A0 80 BF (r g b):
+;   red   = 5 reads (the loop of 10 stops when the sum passes 1.2) x 0x40 x 0.5
+;   green = 2^1 x 0.25 + log2(8) x 0.125 - 0.375 (the same 0x80 only if both are right)
+;   blue  = the frame's depth texture (s1) read at c12.xy: the scene's depth there, 0 when no depth texture is bound
+;   alpha = a texture that makes its own smaller copies (s2: left half black, right half white) read at its 1 x 1 copy: 0x80
+ps_3_0
+def c0, 0, 1, 0.25, 0
+defi i0, 10, 0, 0, 0
+dcl_texcoord0 v0.xy
+dcl_2d s0
+dcl_2d s1
+dcl_2d s2
+mov r0, c0.x
+mov r1.xy, v0
+mov r1.zw, c0.x
+rep i0
+  texldl r2, r1, s0
+  add r0, r0, r2
+  add r1.x, r1.x, c10.x
+  break_ge r0.x, c10.y
+endrep
+mul r0.x, r0.x, c10.z
+exp r3.x, c10.w
+mul r0.y, r3.x, c0.z
+log r3.x, c11.x
+mad r0.y, r3.x, c11.y, r0.y
+add r0.y, r0.y, -c11.z
+texldl r4, c12, s1
+mov r0.z, r4.x
+texldl r5, c13, s2
+mov r0.w, r5.x
+mov oC0, r0
