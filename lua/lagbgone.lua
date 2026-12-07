@@ -23,7 +23,7 @@
 
 _addon.name = 'lagbgone'
 _addon.author = 'Genoxd'
-_addon.version = '1.3.2'
+_addon.version = '1.3.3'
 _addon.command = 'lagbgone'
 
 -- Load the engine DLL from libs/, the way the other native addons do.
@@ -121,10 +121,9 @@ end
 -- frame advances the game one whole tick at least, the client's own rule, so the cutscene runs at frame rate / 60 times
 -- normal speed. With fastcs off (the default) a cutscene changes nothing: the normal cap and the honest pacing, so it
 -- plays as it should. Suspended between the zone-out packet and the zone-in one: the client's zone-change timeouts
--- count frames in the whole-tick mode. Suspended too while a menu is open, so that a choice the cutscene asks for is
--- made at the normal cap and pacing; and over from the moment the game tells the server that its event has ended,
--- which is before the status changes: the wait for the server's answer is not part of the cutscene.
-local cutscene = { playing = false, zoning = false, menu = false, ended = false }
+-- count frames in the whole-tick mode. Over from the moment the game tells the server that its event has ended, which
+-- is before the status changes: the wait for the server's answer is not part of the cutscene.
+local cutscene = { playing = false, zoning = false, ended = false }
 -- whether these settings have fastcs on
 local function fast_on(values)
     return values.fastcs == true or values.fastcs == 'true'
@@ -142,8 +141,7 @@ end
 local function apply_cutscene(values)
     local cap = tonumber(values.cutscenefps) or 0
     -- fastcs off: a cutscene changes nothing
-    local fast = cutscene.playing and not cutscene.zoning and not cutscene.menu and not cutscene.ended
-        and fast_on(values)
+    local fast = cutscene.playing and not cutscene.zoning and not cutscene.ended and fast_on(values)
     native.cutscene(fast and cap >= 0, (fast and cap >= 0) and cap or 0, fast)
 end
 -- every saved setting into the engine
@@ -253,25 +251,11 @@ end)
 windower.register_event('status change', function(new, old)
     if new == 4 then
         cutscene.playing = true
-        cutscene.menu = false
         cutscene.ended = false
         apply_cutscene(settings)
     elseif old == 4 then
         cutscene.playing = false
-        cutscene.menu = false
         cutscene.ended = false
-        apply_cutscene(settings)
-    end
-end)
--- A menu opened or closed during a cutscene. Windower has no event for it, so it is asked once a frame, and only
--- while a cutscene plays with fastcs on.
-windower.register_event('prerender', function()
-    if not cutscene.playing or not fast_on(settings) then
-        return
-    end
-    local open = windower.ffxi.get_info().menu_open == true
-    if open ~= cutscene.menu then
-        cutscene.menu = open
         apply_cutscene(settings)
     end
 end)
@@ -311,7 +295,6 @@ end)
 windower.register_event('logout', function()
     cutscene.playing = false
     cutscene.zoning = false
-    cutscene.menu = false
     cutscene.ended = false
     coroutine.schedule(function()
         for _ = 1, 40 do
