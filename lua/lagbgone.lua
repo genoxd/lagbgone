@@ -23,7 +23,7 @@
 
 _addon.name = 'lagbgone'
 _addon.author = 'Genoxd'
-_addon.version = '1.3.3'
+_addon.version = '1.3.5'
 _addon.command = 'lagbgone'
 
 -- Load the engine DLL from libs/, the way the other native addons do.
@@ -336,6 +336,8 @@ end
 -- What the engine could not put in, as lines for a player (none when everything is in). The engine names each failure
 -- (native.stats().failures: its kind, its name, and a site where one name stands for several); a name leads to one
 -- place in the source, and the version says which source. The engine's notes are left out: nothing a player misses.
+-- What another add-on changed in the game before the engine could is listed apart: nothing is wrong with the game or
+-- with the add-on there.
 -- A DXVK build that refuses the haze pass, or the particle layer as well, gets a line of its own for each, and what it
 -- refuses there (the pass's shaders, the layer's depth texture) is not listed as a refusal beside it.
 local names_a_line = 10
@@ -344,7 +346,7 @@ local layer_depth_name = 'effects layer depth texture'
 local function problem_lines(stats)
     local haze_refused = stats.haze_layer == 'refused'
     local particles_refused = false
-    local names = { match = {}, graphics = {}, setup = {} }
+    local names = { match = {}, graphics = {}, setup = {}, other_addon = {} }
     for _, failure in ipairs(stats.failures) do
         local list = names[failure.kind]
         if haze_refused and failure.name == layer_depth_name then
@@ -354,12 +356,12 @@ local function problem_lines(stats)
         end
     end
     local lines = {}
-    -- a kind's names, ten a line, then what they mean for the player
-    local function add(head, list, meaning)
+    -- a kind's names, ten a line (`ending` after the last of them), then what they mean for the player
+    local function add(head, list, meaning, ending)
         for first = 1, #list, names_a_line do
             local last = math.min(first + names_a_line - 1, #list)
             lines[#lines + 1] = (first == 1 and ('lagbgone ' .. _addon.version .. ': ' .. head) or 'lagbgone: ')
-                .. table.concat(list, ', ', first, last) .. (last < #list and ',' or '')
+                .. table.concat(list, ', ', first, last) .. (last < #list and ',' or (ending or ''))
         end
         lines[#lines + 1] = 'lagbgone: ' .. meaning
     end
@@ -383,6 +385,15 @@ local function problem_lines(stats)
             names.match,
             (#names.match == 1 and 'that fix is' or 'those fixes are')
                 .. ' off. Check for a newer lagbgone; if there is none, report ' .. above(names.match) .. '.')
+    end
+    if #names.other_addon > 0 then
+        local one = #names.other_addon == 1
+        add(
+            string.format('another addon already modified %d function%s: ', #names.other_addon, one and '' or 's'),
+            names.other_addon,
+            (one and 'that fix has been skipped' or 'those fixes have been skipped')
+                .. ', this is generally safe to ignore.',
+            '.')
     end
     if #names.graphics > 0 then
         add(

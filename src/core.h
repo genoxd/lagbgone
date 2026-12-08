@@ -348,7 +348,8 @@ enum FailureKind {
     kFailureMatch = 0,  // the client's code there is not what the engine expects: that fix is left out
     kFailureGraphics = 1,  // the Direct3D layer refused something: that feature is left out
     kFailureSetup = 2,  // memory, a page's protection or a table's room could not be had: that part is left out
-    kFailureNote = 3  // nothing a player misses: a debug build's status shows it
+    kFailureNote = 3,  // nothing a player misses: a debug build's status shows it
+    kFailureOtherAddon = 4  // another add-on changed the client's code there first: that fix is left out
 };
 constexpr int kFailuresKept = 512;  // more than the engine has names
 struct Failure {
@@ -382,6 +383,25 @@ int find_wildcard_pattern(const std::uint8_t* pattern, std::size_t length, std::
 // find_pattern, plus the functions under an entry hook as they were
 int find_pattern_patched(
     const std::uint8_t* pattern, const bool* mask, std::size_t length, std::uint8_t** matches, int max_matches);
+// whether an address lies inside the client's image (FFXiMain.dll)
+bool in_client_image(const void* address);
+// Another add-on's entry hook is a jump over a function's first five bytes that leads out of the client's image. The
+// function's first whole instructions then run from that hook's copy, so what lies nearer the function's start than
+// kOtherHookReach is not the engine's to read or change: a 5-byte jump cuts into instructions that begin in its five
+// bytes, and an instruction is 15 bytes at most.
+constexpr std::uint32_t kOtherHookReach = 20;
+// Every function the pattern matches from its sixth byte on behind such a jump (the engine's own entry jumps left
+// out): the functions another add-on has hooked.
+int find_pattern_other_hook(
+    const std::uint8_t* pattern, const bool* mask, std::size_t length, std::uint8_t** matches, int max_matches);
+// A function of the client by its signature, for a part that reads or changes code inside it: the one place
+// find_pattern_patched finds, or, when that finds none, the one function find_pattern_other_hook finds, with
+// *under_other_hook then true. Null when neither is exactly one.
+std::uint8_t* find_function(
+    const std::uint8_t* pattern, const bool* mask, std::size_t length, bool* under_other_hook);
+// whether a pattern whose 0xcc bytes are wildcards matches nowhere as it is and exactly one function behind another
+// add-on's entry hook
+bool wildcard_function_under_other_hook(const std::uint8_t* pattern, std::size_t length);
 // The entry patches' table, which find_pattern_patched reads: a patch written at a function's entry (entry_hook does
 // it; a part that writes its own entry jump does it after the write), with the client's bytes it covers, which the
 // owner keeps; and a patch taken out: the client's bytes back and its note dropped.

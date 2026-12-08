@@ -1634,8 +1634,8 @@ std::uint8_t* smooth_stub(SmoothSite& site, std::uint8_t* at) {
 // with truestep: every listed site, each checked against the bytes expected there; a miss is reported and left alone
 void smooth_install() {
     constexpr std::size_t kSignatureCapacity = 64;  // room for the longest function signature of the table
-    constexpr int kMatchesKept = 4;  // a signature must match once; more are only counted
     std::uint8_t* function = nullptr;
+    bool function_under_other_hook = false;  // the function was found behind another add-on's entry hook
     const char* function_name = "";
     lagb_smooth_stats[kSmoothStatSitesPatched] = 0;
     lagb_smooth_stats[kSmoothStatSitesListed] = kSmoothSiteCount;
@@ -1646,9 +1646,7 @@ void smooth_install() {
             bool pattern_mask[kSignatureCapacity];
             std::size_t pattern_length = parse_pattern(
                 site.function_signature, pattern_bytes, pattern_mask, kSignatureCapacity);
-            std::uint8_t* matches[kMatchesKept];
-            int match_count = find_pattern_patched(pattern_bytes, pattern_mask, pattern_length, matches, kMatchesKept);
-            function = match_count == 1 ? matches[0] : nullptr;
+            function = find_function(pattern_bytes, pattern_mask, pattern_length, &function_under_other_hook);
             function_name = site.function;
         }
         if (site.on) {
@@ -1659,11 +1657,17 @@ void smooth_install() {
             engine_failure(kFailureMatch, site.what);
             continue;
         }
+        // so near the start of a function another add-on has hooked, the client's code runs from that hook's copy
+        if (function_under_other_hook && site.offset < kOtherHookReach) {
+            engine_failure(kFailureOtherAddon, site.what);
+            continue;
+        }
         std::uint8_t* at = function + site.offset;
         std::uint32_t constant_bits;
         std::memcpy(&constant_bits, &site.constant, sizeof(constant_bits));
         // the bytes at the site must be the instruction its kind expects, with the constant where it has one
         bool ok = false;
+        bool other_addon_number = false;  // the instruction is there, reading a number another add-on has given it
         if (site.kind == 'P') {
             // push imm32 (68), the constant its immediate
             std::uint32_t immediate;
@@ -1674,11 +1678,12 @@ void smooth_install() {
             std::uint32_t constant_address;
             std::memcpy(&constant_address, at + kX87OperandOffset, sizeof(constant_address));
             const float* constant_at = reinterpret_cast<const float*>(constant_address);
-            ok = (
-                (at[0] == 0xd8 && (at[1] == 0x0d || at[1] == 0x1d || at[1] == 0x05 || at[1] == 0x25))
-                    || (at[0] == 0xd9 && at[1] == 0x05))
-                && !IsBadReadPtr(constant_at, sizeof(float))
-                && *constant_at == site.constant;
+            bool instruction = (at[0] == 0xd8 && (at[1] == 0x0d || at[1] == 0x1d || at[1] == 0x05 || at[1] == 0x25))
+                || (at[0] == 0xd9 && at[1] == 0x05);
+            bool readable = instruction && !IsBadReadPtr(constant_at, sizeof(float));
+            ok = readable && *constant_at == site.constant;
+            // the client's constants lie in its image: an operand that leads out of it is another add-on's number
+            other_addon_number = readable && !ok && !in_client_image(constant_at);
         } else if (site.kind == 'E') {
             // mov ebp, [esp+0x14]; lea edi, [esi+0x61c]
             static const std::uint8_t loop_entry[kSmoothTurnLoopEntryBytes] = {
@@ -1793,7 +1798,7 @@ void smooth_install() {
             }
         }
         if (!ok) {
-            engine_failure(kFailureMatch, site.what);
+            engine_failure(other_addon_number ? kFailureOtherAddon : kFailureMatch, site.what);
             continue;
         }
         // the patch: 'B' a new immediate, 'F' the slot's address as the operand, every other kind a call of its stub

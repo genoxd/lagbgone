@@ -6,7 +6,7 @@ and cutscene hangs.
 ## Requirements
 
 - Windower 4
-- Fully supported: d8vk 1.0, DXVK-Sarek 1.14.1, and official DXVK releases up to 3.2, except 2.7 and 2.7.1.
+- Fully supported: d8vk 1.0, DXVK-Sarek 1.14.1, and official DXVK releases up to 3.2.1, except 2.7 and 2.7.1.
 - Unsupported versions may still work but some features may be disabled such as particle improvements and the
   haze/blur effect in some spells like fire.
 - Windows is not supported for now and may never be.

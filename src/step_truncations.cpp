@@ -159,7 +159,6 @@ std::uint8_t* truncation_stub(int bias) {
 // the CRT's _ftol: push ebp; mov ebp,esp; add esp,-0xc; wait; fnstcw [ebp-2]
 static const std::uint8_t kFtolHead[10] = { 0x55, 0x8b, 0xec, 0x83, 0xc4, 0xf4, 0x9b, 0xd9, 0x7d, 0xfe };
 constexpr std::size_t kTruncationPatternCapacity = 64;  // the longest function signature of the table, in bytes
-constexpr int kTruncationMatchesKept = 4;  // a signature must match once; more are only counted
 // Each site's `call _ftol` becomes a call of its bias's stub, once the function is found by its signature and the
 // call there is seen to go to the CRT's _ftol. A site that fails either test is reported and left as it is.
 void truncation_sites_install() {
@@ -175,13 +174,18 @@ void truncation_sites_install() {
         bool pattern_mask[kTruncationPatternCapacity];
         std::size_t pattern_length = parse_pattern(
             site.pattern, pattern_bytes, pattern_mask, kTruncationPatternCapacity);
-        std::uint8_t* matches[kTruncationMatchesKept];
-        if (
-            find_pattern_patched(pattern_bytes, pattern_mask, pattern_length, matches, kTruncationMatchesKept) != 1) {
+        bool under_other_hook = false;
+        std::uint8_t* function = find_function(pattern_bytes, pattern_mask, pattern_length, &under_other_hook);
+        if (!function) {
             engine_failure(kFailureMatch, site.what);
             continue;
         }
-        std::uint8_t* at = matches[0] + site.offset;
+        // so near the start of a function another add-on has hooked, the client's code runs from that hook's copy
+        if (under_other_hook && site.offset < kOtherHookReach) {
+            engine_failure(kFailureOtherAddon, site.what);
+            continue;
+        }
+        std::uint8_t* at = function + site.offset;
         ++lagb_trunc[kTruncationStatSitesMatched];
         // the call's target: its displacement counts from the instruction's end
         std::int32_t displacement;

@@ -77,6 +77,88 @@ int find_pattern_patched(
     }
     return found;
 }
+// Every function the pattern matches from its sixth byte on behind an entry jump that leads out of the client's
+// image and is not one of the engine's own: the functions another add-on has hooked. A pattern with too few fixed
+// bytes after the jump's five, or longer than the copy's room, matches nothing.
+int find_pattern_other_hook(
+    const std::uint8_t* pattern, const bool* mask, std::size_t length, std::uint8_t** matches, int max_matches) {
+    constexpr std::size_t kPatternCapacity = 128;  // the longest signature searched this way
+    constexpr int kFixedBytesLeast = 6;  // fixed bytes a signature must keep after the jump
+    constexpr int kCandidatesKept = 16;
+    if (length <= static_cast<std::size_t>(kRelativeBranchBytes) || length > kPatternCapacity) {
+        return 0;
+    }
+    std::uint8_t jumped[kPatternCapacity];
+    bool jumped_mask[kPatternCapacity];
+    int fixed_bytes = 0;
+    for (std::size_t offset = 0; offset < length; ++offset) {
+        bool in_jump = offset < static_cast<std::size_t>(kRelativeBranchBytes);
+        jumped[offset] = pattern[offset];
+        jumped_mask[offset] = !in_jump && mask[offset];
+        fixed_bytes += jumped_mask[offset] ? 1 : 0;
+    }
+    if (fixed_bytes < kFixedBytesLeast) {
+        return 0;
+    }
+    jumped[0] = kX86JumpRelative;
+    jumped_mask[0] = true;
+    std::uint8_t* candidates[kCandidatesKept];
+    int candidate_count = find_pattern(jumped, jumped_mask, length, candidates, kCandidatesKept);
+    // candidates past the kept ones cannot be told apart: they count, so that "exactly one" stays true
+    int found = candidate_count > kCandidatesKept ? candidate_count - kCandidatesKept : 0;
+    for (int index = 0; index < candidate_count && index < kCandidatesKept; ++index) {
+        std::uint8_t* function = candidates[index];
+        std::int32_t displacement;
+        std::memcpy(&displacement, function + sizeof(kX86JumpRelative), kDisplacementBytes);
+        const std::uint8_t* target = function + kRelativeBranchBytes + displacement;
+        bool own = false;
+        for (int patch = 0; patch < entry_patch_count_; ++patch) {
+            if (entry_patches_[patch].function == function) {
+                own = true;
+            }
+        }
+        if (own || in_client_image(target)) {
+            continue;
+        }
+        if (found < max_matches) {
+            matches[found] = function;
+        }
+        ++found;
+    }
+    return found;
+}
+// A function of the client by its signature: where it is as the client has it, or else under another add-on's hook
+std::uint8_t* find_function(
+    const std::uint8_t* pattern, const bool* mask, std::size_t length, bool* under_other_hook) {
+    constexpr int kMatchesKept = 4;  // only "exactly one" matters
+    std::uint8_t* matches[kMatchesKept];
+    *under_other_hook = false;
+    int exact = find_pattern_patched(pattern, mask, length, matches, kMatchesKept);
+    if (exact == 1) {
+        return matches[0];
+    }
+    if (exact == 0 && find_pattern_other_hook(pattern, mask, length, matches, kMatchesKept) == 1) {
+        *under_other_hook = true;
+        return matches[0];
+    }
+    return nullptr;
+}
+// find_function's second case alone, for a pattern whose 0xcc bytes are wildcards
+bool wildcard_function_under_other_hook(const std::uint8_t* pattern, std::size_t length) {
+    constexpr std::size_t kPatternCapacity = 64;  // find_wildcard_pattern's own room
+    constexpr std::uint8_t kWildcardByte = 0xcc;
+    constexpr int kMatchesKept = 4;
+    if (length > kPatternCapacity) {
+        return false;
+    }
+    bool mask[kPatternCapacity];
+    for (std::size_t offset = 0; offset < length; ++offset) {
+        mask[offset] = pattern[offset] != kWildcardByte;
+    }
+    std::uint8_t* matches[kMatchesKept];
+    return find_pattern_patched(pattern, mask, length, matches, kMatchesKept) == 0
+        && find_pattern_other_hook(pattern, mask, length, matches, kMatchesKept) == 1;
+}
 // a tick hook put in through entry_hook, as its record says; false when it could not be (entry_hook reports it)
 bool tick_hook_install(TickHook& tick_hook) {
     if (tick_hook.on) {

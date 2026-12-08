@@ -55,6 +55,18 @@ int find_pattern(
     }
     return found;
 }
+// whether an address lies inside the client's image
+bool in_client_image(const void* address) {
+    HMODULE module = GetModuleHandleA("FFXiMain.dll");
+    if (!module) {
+        return false;
+    }
+    const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(module);
+    const IMAGE_NT_HEADERS32* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS32*>(
+        base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const std::uint8_t* at = static_cast<const std::uint8_t*>(address);
+    return at >= base && at < base + nt_headers->OptionalHeader.SizeOfImage;
+}
 // "a1 ?? ?? ?? ?? 8b 40" -> the bytes and the mask: a wildcard is a 0 byte with false in the mask (find_pattern reads
 // the mask; a 0 is no wildcard to find_wildcard_pattern)
 std::size_t parse_pattern(const char* text, std::uint8_t* bytes, bool* mask, std::size_t capacity) {
@@ -310,7 +322,9 @@ bool entry_hook(
     std::uint8_t* matches[kMatchesKept];
     int count = find_wildcard_pattern(signature, signature_length, matches, kMatchesKept);
     if (count != 1) {
-        engine_failure(kFailureMatch, what);
+        // an entry another add-on has hooked is left to it: the engine's jump would run that hook's jump from a copy
+        bool other_addon = count == 0 && wildcard_function_under_other_hook(signature, signature_length);
+        engine_failure(other_addon ? kFailureOtherAddon : kFailureMatch, what);
         return false;
     }
     std::uint8_t* function = matches[0];

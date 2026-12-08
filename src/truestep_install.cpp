@@ -89,15 +89,22 @@ StartResult truestep_install() {
         bool pattern_mask[kSitePatternCapacity];
         std::size_t pattern_length = parse_pattern(
             site_function.pattern, pattern_bytes, pattern_mask, kSitePatternCapacity);
-        match_count = find_pattern_patched(pattern_bytes, pattern_mask, pattern_length, matches, kStepMatchesKept);
+        bool under_other_hook = false;
+        std::uint8_t* function = find_function(pattern_bytes, pattern_mask, pattern_length, &under_other_hook);
         site_sites_total_ += site_function.count;
-        if (match_count != 1) {
+        if (!function) {
             engine_failure(kFailureMatch, site_function.name);
             continue;
         }
         ++site_functions_found_;
         for (int site_index = 0; site_index < site_function.count; ++site_index) {
-            std::uint8_t* at = matches[0] + site_function.sites[site_index].offset;
+            // a call so near the start of a function another add-on has hooked runs from that hook's copy, where its
+            // return address is not the one listed here: that site falls back to the fraction
+            if (under_other_hook && site_function.sites[site_index].offset < kOtherHookReach) {
+                engine_failure(kFailureOtherAddon, site_function.name, site_function.sites[site_index].offset);
+                continue;
+            }
+            std::uint8_t* at = function + site_function.sites[site_index].offset;
             // the site moved in this build: that site falls back to the fraction
             if (*at != kX86CallRelative) {
                 engine_failure(kFailureMatch, site_function.name, site_function.sites[site_index].offset);

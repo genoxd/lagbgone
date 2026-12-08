@@ -65,6 +65,8 @@ const char* lua_api_failure_kind_name(FailureKind kind) {
             return "graphics";
         case kFailureSetup:
             return "setup";
+        case kFailureOtherAddon:
+            return "other_addon";
         default:
             return "note";
     }
