@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Genoxd
 // Part of the core (core.h); src/lagbgone.cpp compiles it in the one translation unit.
 #include "core.h"
+#include <emmintrin.h>
 namespace {
 // ---- patching the client: byte patterns and their search in FFXiMain, writing code bytes, the entry-hook thunks -----
 // The x86 bytes the thunks, the trampolines and the entry jumps are made of.
@@ -18,7 +19,72 @@ constexpr std::uint8_t kX86AddImmediate = 0x83;
 constexpr std::uint8_t kX86ToEspModRm = 0xc4;
 constexpr std::uint8_t kX86ReturnAndPop = 0xc2;  // ret with a 16-bit count of bytes to pop
 constexpr std::uint8_t kX86Return = 0xc3;
-// Every match of a masked pattern in FFXiMain's executable sections.
+// whether the masked pattern lies at these bytes
+bool pattern_at(const std::uint8_t* bytes, const std::uint8_t* pattern, const bool* mask, std::size_t length) {
+    for (std::size_t offset = 0; offset < length; ++offset) {
+        if (mask[offset] && bytes[offset] != pattern[offset]) {
+            return false;
+        }
+    }
+    return true;
+}
+// The matches of a masked pattern in one run of bytes, added to those found so far: every match is counted, the first
+// max_matches are kept, in the order they lie. `anchor` is the place in the pattern of one of its fixed bytes, or the
+// pattern's length for a pattern without one. Only the places of the run that hold that byte there are compared in
+// full, and they are picked out sixteen at a time: the engine searches the client's code many times at every load,
+// on a thread the game waits for.
+void find_pattern_in(
+    const std::uint8_t* bytes,
+    std::size_t size,
+    const std::uint8_t* pattern,
+    const bool* mask,
+    std::size_t length,
+    std::size_t anchor,
+    std::uint8_t** matches,
+    int max_matches,
+    int* found) {
+    if (size < length) {
+        return;
+    }
+    constexpr std::size_t kBlockPlaces = 16;  // the bytes of an SSE2 register
+    const std::size_t starts = size - length + 1;  // the places a match can begin at
+    const auto compare = [&](std::size_t start) {
+        if (!pattern_at(bytes + start, pattern, mask, length)) {
+            return;
+        }
+        if (*found < max_matches) {
+            matches[*found] = const_cast<std::uint8_t*>(bytes + start);
+        }
+        ++*found;
+    };
+    std::size_t start = 0;
+    if (anchor < length) {
+        const __m128i anchor_bytes = _mm_set1_epi8(static_cast<char>(pattern[anchor]));
+        // A block is sixteen places and the byte each has where the pattern has its anchor. The last of those bytes
+        // lies inside the run: start + 16 <= starts gives start + anchor + 16 <= size - length + 1 + anchor <= size.
+        for (; start + kBlockPlaces <= starts; start += kBlockPlaces) {
+            const __m128i block = _mm_loadu_si128(reinterpret_cast<const __m128i*>(bytes + start + anchor));
+            // a bit for each place of the block, set where the byte is the anchor's
+            unsigned int candidates = static_cast<unsigned int>(_mm_movemask_epi8(_mm_cmpeq_epi8(block, anchor_bytes)));
+            while (candidates) {
+                compare(start + static_cast<std::size_t>(__builtin_ctz(candidates)));
+                candidates &= candidates - 1;  // the lowest set bit off
+            }
+        }
+    }
+    // the places after the last whole block; every place, for a pattern without a fixed byte
+    for (; start < starts; ++start) {
+        compare(start);
+    }
+}
+// How often each byte value occurs in FFXiMain's executable sections, counted at the first search. The counts choose
+// which of a pattern's bytes a search goes by and nothing else: with counts that are off (the engine's own patches,
+// two threads counting at once) a search is slower and finds the same.
+constexpr int kByteValues = 256;
+unsigned int code_byte_counts_[kByteValues];
+bool code_bytes_counted_ = false;
+// Every match of a masked pattern in FFXiMain's executable sections. The search goes by the pattern's fixed byte that
+// is rarest in the client's code, which leaves the fewest places to compare in full.
 int find_pattern(
     const std::uint8_t* pattern, const bool* mask, std::size_t length, std::uint8_t** matches, int max_matches) {
     HMODULE module = GetModuleHandleA("FFXiMain.dll");
@@ -29,29 +95,41 @@ int find_pattern(
     const IMAGE_NT_HEADERS32* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS32*>(
         base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
     const IMAGE_SECTION_HEADER* sections = IMAGE_FIRST_SECTION(nt_headers);
+    if (!code_bytes_counted_) {
+        for (unsigned section = 0; section < nt_headers->FileHeader.NumberOfSections; ++section) {
+            if (!(sections[section].Characteristics & IMAGE_SCN_MEM_EXECUTE)) {
+                continue;
+            }
+            const std::uint8_t* section_bytes = base + sections[section].VirtualAddress;
+            for (std::size_t at = 0; at < sections[section].Misc.VirtualSize; ++at) {
+                ++code_byte_counts_[section_bytes[at]];
+            }
+        }
+        code_bytes_counted_ = true;
+    }
+    std::size_t anchor = length;
+    for (std::size_t offset = 0; offset < length; ++offset) {
+        if (
+            mask[offset]
+                && (anchor == length || code_byte_counts_[pattern[offset]] < code_byte_counts_[pattern[anchor]])) {
+            anchor = offset;
+        }
+    }
     int found = 0;
     for (unsigned section = 0; section < nt_headers->FileHeader.NumberOfSections; ++section) {
         if (!(sections[section].Characteristics & IMAGE_SCN_MEM_EXECUTE)) {
             continue;
         }
-        const std::uint8_t* section_bytes = base + sections[section].VirtualAddress;
-        std::size_t section_size = sections[section].Misc.VirtualSize;
-        for (std::size_t start = 0; start + length <= section_size; ++start) {
-            bool match = true;
-            for (std::size_t offset = 0; offset < length; ++offset) {
-                if (mask[offset] && section_bytes[start + offset] != pattern[offset]) {
-                    match = false;
-                    break;
-                }
-            }
-            // every match is counted; the first max_matches are kept
-            if (match) {
-                if (found < max_matches) {
-                    matches[found] = const_cast<std::uint8_t*>(section_bytes + start);
-                }
-                ++found;
-            }
-        }
+        find_pattern_in(
+            base + sections[section].VirtualAddress,
+            sections[section].Misc.VirtualSize,
+            pattern,
+            mask,
+            length,
+            anchor,
+            matches,
+            max_matches,
+            &found);
     }
     return found;
 }

@@ -23,7 +23,7 @@
 
 _addon.name = 'lagbgone'
 _addon.author = 'Genoxd'
-_addon.version = '1.3.5'
+_addon.version = '1.3.6'
 _addon.command = 'lagbgone'
 
 -- Load the engine DLL from libs/, the way the other native addons do.
