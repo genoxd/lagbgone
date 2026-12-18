@@ -112,14 +112,14 @@ float update_cadence(float mean) {
 // a few thousandths of it and the whole part flips between k-1 and k; the client's configured minimum hid that, and we
 // hold it at 0. Round when the mean fits a whole number within the cadence tolerance, floor otherwise as the client
 // does.
-float stock_whole_ticks(float mean) {
+float stock_whole_ticks(float mean, bool fast) {
     int nearest_whole = nearest_whole_at_least_one(mean);
     bool fits_whole = near_multiple(mean, nearest_whole, kCadenceFitShare);
     stock_step_ = static_cast<float>(fits_whole ? nearest_whole : static_cast<int>(mean));
     if (stock_step_ > kStepCapTicks) {
         stock_step_ = kStepCapTicks;
     }
-    if (cutscene_fast_ && stock_step_ < 1.0f) {
+    if (fast && stock_step_ < 1.0f) {
         stock_step_ = 1.0f;
     }
     float whole_ticks = stock_step_;
@@ -219,8 +219,8 @@ void hand_step_to_game(std::uint8_t* game, float frame_ticks, float whole_ticks)
 
 // The cap in force (the cutscene's while one plays): the frame ends a cap's interval after the last Present; `now`
 // comes back as the instant the wait ended.
-void wait_for_frame_cap(LARGE_INTEGER& now) {
-    int cap_fps = cutscene_active_ ? cutscene_fps_ : frame_cap_fps_;
+void wait_for_frame_cap(LARGE_INTEGER& now, bool fast) {
+    int cap_fps = fast && cutscene_active_ ? cutscene_fps_ : frame_cap_fps_;
     if (cap_fps > 0) {
         const long long cap_interval = counter_frequency_.QuadPart / cap_fps;
         long long wake_at = last_present_.QuadPart + cap_interval;
@@ -259,14 +259,17 @@ extern "C" void on_pacing(std::uint8_t* game) {
     float clock_ticks = measured_ticks > kStepCapTicks ? kStepCapTicks : measured_ticks < 0.0f ? 0.0f : measured_ticks;
     float frame_ticks = step_within_limits(measured_ticks);
     float mean = rate_estimate(frame_ticks);
+    // A choice window uses the normal clock and cap. If its flag is unavailable, keep normal timing.
+    const bool choice_wait = cutscene_fast_ && (!choice_window_flag_ || *choice_window_flag_ != 0);
+    const bool fast = cutscene_fast_ && !choice_wait;
     // not the floored step: the zone change's loading loop runs thousands of frames a second, and the floor would make
     // the clock run fast there
     real_ticks_ += clock_ticks;
     float ticks_per_event = update_cadence(mean);
-    stock_mode_ = mean >= 1.0f || cutscene_fast_;
+    stock_mode_ = mean >= 1.0f || fast;
     float whole_ticks = 0.0f;
     if (stock_mode_) {
-        whole_ticks = stock_whole_ticks(mean);
+        whole_ticks = stock_whole_ticks(mean, fast);
     } else if (locked_) {
         whole_ticks = locked_whole_ticks(ticks_per_event);
     } else {
@@ -293,6 +296,6 @@ extern "C" void on_pacing(std::uint8_t* game) {
     probe_ring_depth_set(mean);
     ++truestep_stats_.frames;
     auto_frame_cap_after_frame(static_cast<float>(frame_work_seconds));
-    wait_for_frame_cap(now);
+    wait_for_frame_cap(now, fast);
     last_present_ = now;
 }

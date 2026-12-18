@@ -43,6 +43,17 @@ StartResult truestep_install() {
         return kStartUnloadUnfinished;
     }
     std::uint8_t* matches[kStepMatchesKept];
+    // The first instruction of the choice-wait handler loads its choice-window flag.
+    const std::uint8_t choice_pattern[] = { 0xa0, 0, 0, 0, 0, 0x53, 0x56, 0x57, 0x84, 0xc0, 0x8b, 0xf1, 0x0f, 0x84 };
+    const bool choice_mask[] = { true, false, false, false, false, true, true, true, true, true, true, true, true, true };
+    choice_window_flag_ = nullptr;
+    if (find_pattern(choice_pattern, choice_mask, sizeof(choice_pattern), matches, kStepMatchesKept) == 1) {
+        std::uint32_t address;
+        std::memcpy(&address, matches[0] + 1, sizeof(address));
+        choice_window_flag_ = reinterpret_cast<const volatile std::uint8_t*>(address);
+    } else {
+        engine_failure(kFailureMatch, "cutscene choice window");
+    }
     int match_count = find_wildcard_pattern(kPacingSignature, sizeof(kPacingSignature), matches, kStepMatchesKept);
     if (match_count != 1) {
         return kStartUnknownGameVersion;

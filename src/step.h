@@ -61,6 +61,7 @@ extern float quantum_;  // whole-tick consumers advance in multiples of this (1 
 extern bool cutscene_active_;
 extern bool cutscene_fast_;
 extern int cutscene_fps_;
+extern const volatile std::uint8_t* choice_window_flag_;
 // the locked cadence: one event every n frames
 extern bool locked_;
 extern int cadence_frames_;
