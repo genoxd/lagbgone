@@ -25,6 +25,7 @@ float min_step_ = 0.05f;  // never hand out a step below this (1200 fps)
 bool cutscene_active_ = false;
 bool cutscene_fast_ = false;
 int cutscene_fps_ = 0;
+const volatile std::uint8_t* choice_window_flag_ = nullptr;
 LARGE_INTEGER counter_frequency_;  // the performance counter's counts a second
 LARGE_INTEGER last_present_;  // the instant the last frame's pacing pass ended, its wait for the cap over
 LARGE_INTEGER last_top_;  // the previous frame's pacing instant, before any cap sleep
