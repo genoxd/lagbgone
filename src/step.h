@@ -61,6 +61,8 @@ extern float quantum_;  // whole-tick consumers advance in multiples of this (1 
 extern bool cutscene_active_;
 extern bool cutscene_fast_;
 extern int cutscene_fps_;
+// the game's own flag for an event's choice window, found by truestep_install (null when it was not): while it is set
+// a fast cutscene runs on the normal clock and cap
 extern const volatile std::uint8_t* choice_window_flag_;
 // the locked cadence: one event every n frames
 extern bool locked_;

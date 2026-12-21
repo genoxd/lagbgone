@@ -43,16 +43,18 @@ StartResult truestep_install() {
         return kStartUnloadUnfinished;
     }
     std::uint8_t* matches[kStepMatchesKept];
-    // The first instruction of the choice-wait handler loads its choice-window flag.
+    // The event step that waits for the player's answer begins by loading the game's flag for its choice window:
+    // mov al, [flag]; push ebx; push esi; push edi; test al, al; mov esi, ecx; je (far)
+    constexpr int kChoiceFlagOperandOffset = 1;  // the address in `mov al, [flag]`, after its a0
     const std::uint8_t choice_pattern[] = { 0xa0, 0, 0, 0, 0, 0x53, 0x56, 0x57, 0x84, 0xc0, 0x8b, 0xf1, 0x0f, 0x84 };
-    const bool choice_mask[] = { true, false, false, false, false, true, true, true, true, true, true, true, true, true };
+    const bool choice_mask[] = { 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
     choice_window_flag_ = nullptr;
     if (find_pattern(choice_pattern, choice_mask, sizeof(choice_pattern), matches, kStepMatchesKept) == 1) {
-        std::uint32_t address;
-        std::memcpy(&address, matches[0] + 1, sizeof(address));
-        choice_window_flag_ = reinterpret_cast<const volatile std::uint8_t*>(address);
+        std::uint32_t flag_address;
+        std::memcpy(&flag_address, matches[0] + kChoiceFlagOperandOffset, sizeof(flag_address));
+        choice_window_flag_ = reinterpret_cast<const volatile std::uint8_t*>(flag_address);
     } else {
-        engine_failure(kFailureMatch, "cutscene choice window");
+        engine_failure(kFailureMatch, "cutscene choice window");  // a fast cutscene then does not pause for a choice
     }
     int match_count = find_wildcard_pattern(kPacingSignature, sizeof(kPacingSignature), matches, kStepMatchesKept);
     if (match_count != 1) {

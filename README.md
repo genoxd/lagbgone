@@ -48,9 +48,6 @@ NOTE: If you turn `fastcs` on, unload the FastCS addon.
     //lagbgone cutscenefps off  with fastcs on: limited to your normal frame cap
     //lagbgone fastcs           show the current setting
 
-Fast cutscenes use normal timing and the normal frame cap while a choice window is open. If the choice-window flag
-cannot be found, fast cutscenes use normal timing.
-
 ## Effect quality
 
 You can tune these for performance. Larger number looks worse but should perform better.

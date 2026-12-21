@@ -217,7 +217,7 @@ void hand_step_to_game(std::uint8_t* game, float frame_ticks, float whole_ticks)
     *reinterpret_cast<float*>(game + kGameAccumulatorOffset) = accumulator_;
 }
 
-// The cap in force (the cutscene's while one plays): the frame ends a cap's interval after the last Present; `now`
+// The cap in force (the cutscene's while one plays fast): the frame ends a cap's interval after the last Present; `now`
 // comes back as the instant the wait ended.
 void wait_for_frame_cap(LARGE_INTEGER& now, bool fast) {
     int cap_fps = fast && cutscene_active_ ? cutscene_fps_ : frame_cap_fps_;
@@ -259,8 +259,9 @@ extern "C" void on_pacing(std::uint8_t* game) {
     float clock_ticks = measured_ticks > kStepCapTicks ? kStepCapTicks : measured_ticks < 0.0f ? 0.0f : measured_ticks;
     float frame_ticks = step_within_limits(measured_ticks);
     float mean = rate_estimate(frame_ticks);
-    // A choice window uses the normal clock and cap. If its flag is unavailable, keep normal timing.
-    const bool choice_wait = cutscene_fast_ && (!choice_window_flag_ || *choice_window_flag_ != 0);
+    // A fast cutscene runs on the normal clock and cap while the game has a choice window open. Without the window's
+    // flag (truestep_install did not find it) nothing pauses a fast cutscene.
+    const bool choice_wait = cutscene_fast_ && choice_window_flag_ && *choice_window_flag_ != 0;
     const bool fast = cutscene_fast_ && !choice_wait;
     // not the floored step: the zone change's loading loop runs thousands of frames a second, and the floor would make
     // the clock run fast there

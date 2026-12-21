@@ -25,6 +25,8 @@ float min_step_ = 0.05f;  // never hand out a step below this (1200 fps)
 bool cutscene_active_ = false;
 bool cutscene_fast_ = false;
 int cutscene_fps_ = 0;
+// the game's own flag for an event's choice window, found by truestep_install (null when it was not): while it is set
+// a fast cutscene runs on the normal clock and cap
 const volatile std::uint8_t* choice_window_flag_ = nullptr;
 LARGE_INTEGER counter_frequency_;  // the performance counter's counts a second
 LARGE_INTEGER last_present_;  // the instant the last frame's pacing pass ended, its wait for the cap over
